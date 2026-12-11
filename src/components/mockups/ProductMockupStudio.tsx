@@ -5,6 +5,7 @@ import { loadMedia, removeMedia, storeMedia, storeMediaMetadata } from '../../ut
 import { readPngSourceSize, assertStreamedDimensions } from '../images/largeImageExport'
 import { createZipArchive } from '../images/zipExport'
 import { artworkOutline, bound, canvasPng, defaultSleeveCurve, ensurePhotoSize, initialPlacement, MAX_PHOTO_EDGE, placementQuad, pointInArtwork, pointInQuad, renderGarmentLayers, restorePlacement, scaleFromCorner, type MockImage, type Placement, type Point, type RenderLayer, type ViewName } from './mockupEngine'
+import { mockupExportSize, mockupSheetLayout, type MockupExportQuality } from './mockupExport'
 import { pointInPolygon, printInsideSafeAreas, restoreGarmentMask, safeZonePolygon } from './mockupMasks'
 import { artworkFitsZone, calibrationLineToSave, fitPrintToZone, photoPixelsPerCm, placementWidthForCm, printDimensionsCm, resizePrintPreservingWarp, withCalibrationReference, zoneDimensionsCm, type CalibrationAxis } from './mockupCalibration'
 import { detectGarment, type GarmentDetection } from './garmentDetection'
@@ -76,23 +77,6 @@ async function decode(blob:Blob,name:string,kind:'photo'|'art',maxArtEdge=4096):
 function filenamePart(value:string){
   return value.normalize('NFC').replace(/[^\p{L}\p{N}_-]+/gu,'-').replace(/^-+|-+$/g,'').slice(0,72)||'mockup'
 }
-const MAX_SHEET_PIXELS=24_000_000
-function sheetLayout(photos:ReadonlyArray<Pick<MockImage,'width'|'height'>>,maxColumns:number){
-  const pad=32,gap=24,columns=Math.min(maxColumns,photos.length),rows=Math.ceil(photos.length/columns)
-  const colWidths=Array.from({length:columns},(_,col)=>Math.max(...photos.filter((_,i)=>i%columns===col).map(photo=>photo.width)))
-  const rowHeights=Array.from({length:rows},(_,row)=>Math.max(...photos.slice(row*columns,(row+1)*columns).map(photo=>photo.height)))
-  const width=colWidths.reduce((a,b)=>a+b,0)+2*pad+gap*(columns-1)
-  const height=rowHeights.reduce((a,b)=>a+b,0)+2*pad+gap*(rows-1)
-  const positions=photos.map((_,i)=>{
-    const col=i%columns,row=Math.floor(i/columns)
-    return {
-      x:pad+colWidths.slice(0,col).reduce((a,b)=>a+b,0)+col*gap,
-      y:pad+rowHeights.slice(0,row).reduce((a,b)=>a+b,0)+row*gap,
-    }
-  })
-  const scale=Math.min(1,MAX_PHOTO_EDGE/width,MAX_PHOTO_EDGE/height,Math.sqrt(MAX_SHEET_PIXELS/(width*height)))
-  return {width,height,positions,scale}
-}
 async function clearColorAssets(product:Product,color:string){
   for(const view of VIEWS){
     await removeMedia(photoKey(product.id,view,color))
@@ -154,6 +138,7 @@ export function ProductMockupStudio(){
   const editorKey=selectedId?selectedId+colorSuffix(activeColor):null
   const ready=!!editorKey&&loadedId===editorKey
   const [busy,setBusy]=useState(false)
+  const [exportQuality,setExportQuality]=useState<MockupExportQuality>('detail')
   const [warpMode,setWarpMode]=useState(false)
   const [guides,setGuides]=useState(true)
   const [calibrationMode,setCalibrationMode]=useState<{view:ViewName;axis:CalibrationAxis;first:Point|null;second?:Point}|null>(null)
@@ -197,6 +182,7 @@ export function ProductMockupStudio(){
   const selectedZone=current?preferredZone(current,zoneId):undefined
   const selectedArt=ready&&selectedZone?models[active].arts[selectedZone.id]:null
   const photo=ready?models[active].photo:null
+  const exportSize=photo?mockupExportSize(photo,exportQuality):null
   const calibration=current?.calibration??{}
   const photoScale=photo?photoPixelsPerCm(photo,calibration):null
   const zoneCm=photo&&selectedZone?zoneDimensionsCm(photo,selectedZone.placement,selectedZone.aspect,calibration):null
@@ -683,15 +669,15 @@ export function ProductMockupStudio(){
     }catch(e){setError(e instanceof Error?e.message:'No se pudo completar la eliminación. Los datos locales se conservan.')}
     finally{setBusy(false)}
   }
-  const renderExportView=async(item:Product,view:ViewName,color:string,photo:MockImage,colorDraft:Draft,maxEdge=MAX_PHOTO_EDGE)=>{
+  const renderExportView=async(item:Product,view:ViewName,color:string,photo:MockImage,colorDraft:Draft,size=mockupExportSize(photo,exportQuality))=>{
     const arts:Record<string,MockImage>={}
     const canvas=document.createElement('canvas')
     try{
       for(const zone of item.views[view].zones){
         const original=await loadMedia(artKey(item.id,view,zone.id,color))
-        if(original)arts[zone.id]=await decode(original,colorDraft[view]?.[zone.id]?.name||'Diseño','art',8192)
+        if(original)arts[zone.id]=await decode(original,colorDraft[view]?.[zone.id]?.name||'Diseño','art',MAX_PHOTO_EDGE)
       }
-      renderGarmentLayers(canvas,photo,viewLayers(item.views[view],photo,arts,colorDraft[view]),maxEdge)
+      renderGarmentLayers(canvas,photo,viewLayers(item.views[view],photo,arts,colorDraft[view]),size)
       return canvas
     }catch(e){canvas.width=0;canvas.height=0;throw e}
     finally{Object.values(arts).forEach(art=>art.bitmap.close())}
@@ -714,9 +700,9 @@ export function ProductMockupStudio(){
         return
       }
       const photos=chosen.map(view=>models[view].photo!)
-      const {width,height,positions,scale}=sheetLayout(photos,2)
+      const {width,height,tiles,scale}=mockupSheetLayout(photos,2,exportQuality)
       let ctx:CanvasRenderingContext2D|null=null
-      if(scale===1){
+      if(scale>=1){
         collage=document.createElement('canvas');collage.width=width;collage.height=height
         ctx=collage.getContext('2d')
         if(!ctx)throw new Error('No se pudo crear el collage.')
@@ -724,10 +710,10 @@ export function ProductMockupStudio(){
       }
       const entries:{name:string;blob:Blob}[]=[]
       for(const [i,view] of chosen.entries()){
-        canvas=await renderExportView(product,view,activeColor,photos[i],draft)
-        if(ctx){
-          const {x,y}=positions[i]
-          ctx.drawImage(canvas,x,y)
+        const tile=ctx?tiles[i]:undefined
+        canvas=await renderExportView(product,view,activeColor,photos[i],draft,tile)
+        if(ctx&&tile){
+          ctx.drawImage(canvas,tile.x,tile.y)
         }else{
           entries.push({name:prefix+'-'+filenamePart(LABELS[view])+'.png',blob:await canvasPng(canvas)})
         }
@@ -738,7 +724,7 @@ export function ProductMockupStudio(){
         setFeedback('Exportación PNG terminada · '+width+' × '+height+' px.')
       }else{
         download(await createZipArchive(entries),prefix+'-vistas.zip')
-        setFeedback('ZIP exportado con '+entries.length+' vistas a resolución original.')
+        setFeedback('ZIP exportado con '+entries.length+' vistas.')
       }
     }catch(e){setError(e instanceof Error?e.message:'No se pudo exportar.')}
     finally{
@@ -770,9 +756,9 @@ export function ProductMockupStudio(){
         bitmap.close()
         photos.push({id:color.id,name,width,height,source:original})
       }
-      const {width,height,positions,scale}=sheetLayout(photos,3)
+      const {width,height,tiles,scale}=mockupSheetLayout(photos,3,exportQuality)
       collage=document.createElement('canvas')
-      collage.width=Math.floor(width*scale);collage.height=Math.floor(height*scale)
+      collage.width=width;collage.height=height
       const ctx=collage.getContext('2d')
       if(!ctx)throw new Error('No se pudo crear el collage.')
       ctx.fillStyle='#fff';ctx.fillRect(0,0,collage.width,collage.height)
@@ -781,10 +767,9 @@ export function ProductMockupStudio(){
         const photo=temporary?await decode(source,name,'photo'):source
         let canvas:HTMLCanvasElement|undefined
         try{
-          const maxEdge=Math.max(1,Math.floor(Math.max(photo.width,photo.height)*scale))
-          canvas=await renderExportView(product,active,id,photo,id===activeColor?draft:readDraft(product.id,id),maxEdge)
-          const {x,y}=positions[i]
-          ctx.drawImage(canvas,Math.floor(x*scale),Math.floor(y*scale))
+          const tile=tiles[i]
+          canvas=await renderExportView(product,active,id,photo,id===activeColor?draft:readDraft(product.id,id),tile)
+          ctx.drawImage(canvas,tile.x,tile.y)
         }finally{
           if(temporary)photo.bitmap.close()
           if(canvas){canvas.width=0;canvas.height=0}
@@ -1289,6 +1274,13 @@ export function ProductMockupStudio(){
           </section>
           </div>
           {screen==='mockup'&&<div className="mockup-export-actions">
+            <label className="mockup-export-resolution mockup-field">
+              <span>Resolución PNG{exportSize&&<small aria-hidden="true">{exportSize.width} × {exportSize.height} px</small>}</span>
+              <select value={exportQuality} disabled={busy} onChange={event=>setExportQuality(event.target.value as MockupExportQuality)}>
+                <option value="detail">Alta definición</option>
+                <option value="original">Tamaño de la foto</option>
+              </select>
+            </label>
             <button type="button" disabled={busy||!ready||!photo} onClick={()=>void exportMockup(false)}><ArrowDownToLine size={16}/> Exportar {LABELS[active]}</button>
             <button type="button" className="mockup-primary" title={'Exportar las vistas de '+colorName} disabled={busy||!ready||!enabled.some(v=>models[v].photo)} onClick={()=>void exportMockup(true)}><ArrowDownToLine size={16}/> Todas las vistas</button>
             {colors.length>1&&<button type="button" className="mockup-export-colors" disabled={busy||!ready||!colors.some(color=>productPhoto(product,active,color.id)?.photoName)} onClick={()=>void exportColors()}><ArrowDownToLine size={16}/> Todos los colores · {active==='front'?'Pecho':LABELS[active]} (PNG)</button>}

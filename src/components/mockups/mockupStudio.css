@@ -336,6 +336,9 @@
 .mockup-zen .mockup-controls>.mockup-export-actions{grid-template-columns:repeat(2,minmax(0,1fr));padding:10px;border-top:1px solid #34495a;flex-shrink:0;gap:6px;background:#152331}
 .mockup-zen .mockup-controls>.mockup-export-actions button{font-size:10px;min-height:44px;padding:6px;line-height:1.4}
 .mockup-export-actions .mockup-export-colors{grid-column:1/-1}
+.mockup-export-resolution{display:grid;grid-column:1/-1;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);align-items:center;gap:8px;margin:0}
+.mockup-export-resolution small{display:block;color:#9db9cd;font-size:10px;font-variant-numeric:tabular-nums}
+.mockup-export-resolution select{min-height:44px;font-size:11px;padding:6px}
 
 /* Dense inspector groups keep fields and their own actions on the same row. */
 .mockup-properties .ui-inline-field-controls>input{min-height:36px;padding:6px 8px;border:1px solid #45637b;border-radius:6px;background:#0b1621;color:#f2f8ff;font:inherit;font-size:12px}

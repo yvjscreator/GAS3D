@@ -4,6 +4,7 @@ import { penFabricOutline } from '../src/components/mockups/mockupPen'
 import { initialViewModes } from '../src/components/mockups/mockupWorkspace'
 import { requestConfirmation, confirmationSnapshot, settleConfirmation, subscribeConfirmation } from '../src/components/ui/confirmation'
 import { artworkOutline, curvedArtworkPoint, defaultSleeveCurve, initialPlacement, placementQuad, pointInArtwork, pointInQuad, restorePlacement, restoreSleeveCurve, ensurePhotoSize, scaleFromCorner, renderGarmentLayers } from '../src/components/mockups/mockupEngine'
+import { mockupExportSize, mockupSheetLayout } from '../src/components/mockups/mockupExport'
 import { artworkFitsZone, calibrationLineToSave, calibrationScaleAxis, fitPrintToZone, photoPixelsPerCm, photoReferenceScales, placementWidthForCm, printDimensionsCm, referenceLengthCm, resizePrintPreservingWarp, restoreCalibration, rulerTicks, withCalibrationReference, zoneDimensionsCm } from '../src/components/mockups/mockupCalibration'
 import { outlineInsidePolygon, pointInPolygon, printInsideSafeAreas, restoreGarmentMask, safeZonePolygon } from '../src/components/mockups/mockupMasks'
 import { detectGarment } from '../src/components/mockups/garmentDetection'
@@ -230,6 +231,22 @@ assert.ok(Math.abs(curvedArtworkPoint(sleeveQuad,.2,.35,{...softCurve,strength:0
 const rasterSize={width:159,height:143}
 const fixture={...rasterSize,name:'fixture',bitmap:{...rasterSize} as ImageBitmap}
 const target={getContext:()=>({clearRect(){},drawImage(){}})} as unknown as HTMLCanvasElement
+const smallPhoto={width:1254,height:1254}
+assert.deepEqual(mockupExportSize(smallPhoto,'original'),smallPhoto)
+assert.deepEqual(mockupExportSize(smallPhoto,'detail'),{width:4096,height:4096})
+assert.deepEqual(mockupExportSize({width:5600,height:2700},'detail'),{width:5600,height:2700})
+const qualitySheet=mockupSheetLayout([smallPhoto,smallPhoto,smallPhoto],3,'detail')
+assert.ok(qualitySheet.tiles.every(tile=>tile.width>smallPhoto.width&&tile.width===tile.height))
+assert.ok(qualitySheet.width<=8192&&qualitySheet.width*qualitySheet.height<=24_000_000)
+for(const [index,tile] of qualitySheet.tiles.entries()){
+  assert.ok(tile.x+tile.width<=qualitySheet.width&&tile.y+tile.height<=qualitySheet.height)
+  if(index)assert.ok(tile.x>qualitySheet.tiles[index-1].x+qualitySheet.tiles[index-1].width)
+}
+const oversizedSheet=mockupSheetLayout([{width:4000,height:5000},{width:3200,height:5000}],2,'detail')
+assert.ok(oversizedSheet.scale<1,'All views must use ZIP if the original-size sheet cannot fit')
+renderGarmentLayers(target,fixture,[],{width:4096,height:3684})
+assert.equal(target.width,4096,'Output pixels must not be capped by the original photo')
+assert.equal(target.height,3684,'Explicit render size must reach both canvas axes')
 const flatPrint={...initialPlacement('back'),x:.49,y:.46,width:.64,rotation:17,lighting:0}
 for(const sleeveCurve of [undefined,softCurve]){
   const placement={...flatPrint,sleeveCurve}
@@ -376,6 +393,7 @@ assert.ok(productPage.includes("screen==='setup'")&&productPage.includes("screen
 assert.ok(productPage.includes('Ctrl + arrastrar')&&productPage.includes('setWarpMode'),'Deformation mode must be explicit on desktop/mobile')
 assert.ok(productPage.includes('renderGarmentLayers')&&productPage.includes('photoKey('),'Multi-zone rendering and reusable garment photos missing')
 assert.ok(productPage.includes('storeMedia(key,file)')&&productPage.includes('readPngSourceSize(blob)'),'Artwork originals must persist without resizing')
+assert.ok(productPage.includes('mockup-export-resolution')&&productPage.includes('mockupSheetLayout(photos,3,exportQuality)'),'Resolution must be selectable for view and color exports')
 assert.ok(source('src/components/mockups/mockupStudio.css').includes('.mockup-product-grid'),'Responsive product cards missing')
 
 const app=source('src/app/App.tsx'),launcher=source('src/components/navigation/AppLauncher.tsx')
