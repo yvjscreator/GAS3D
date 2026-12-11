@@ -163,7 +163,7 @@ type Raster = ImageBitmap | HTMLCanvasElement
 
 /** Filter fine details before a large reduction or rotation. Each pass
  * shrinks by at most half so a single transform cannot skip whole dots. */
-function reduceRaster(source:Raster,maxWidth:number,maxHeight:number,antialias=false):HTMLCanvasElement|undefined{
+function reduceRaster(source:Raster,maxWidth:number,maxHeight:number):HTMLCanvasElement|undefined{
   let reduced:HTMLCanvasElement|undefined
   try{
     let input:Raster=source
@@ -171,15 +171,13 @@ function reduceRaster(source:Raster,maxWidth:number,maxHeight:number,antialias=f
       const next=document.createElement('canvas')
       const ctx=next.getContext('2d')
       if(!ctx)throw new Error('No se pudo preparar la reducción del mockup.')
-      // Older canvases fall back to the original bitmap for artwork.
-      if(antialias&&typeof ctx.filter!=='string')return undefined
       next.width=Math.min(input.width,Math.max(maxWidth,Math.ceil(input.width/2)))
       next.height=Math.min(input.height,Math.max(maxHeight,Math.ceil(input.height/2)))
       const previous=reduced
       reduced=next
       try{
         ctx.imageSmoothingQuality='high'
-        if(antialias&&next.width<input.width&&next.height<input.height)ctx.filter='blur(1px)'
+        ctx.imageSmoothingEnabled=true
         ctx.drawImage(input,0,0,next.width,next.height)
       }finally{
         if(previous){previous.width=0;previous.height=0}
@@ -317,11 +315,11 @@ function applyLayerClip(layer:CanvasRenderingContext2D,polygons:ReadonlyArray<Re
   }
 }
 
-/** Same renderer is used for responsive preview and native-resolution export. */
-export function renderGarmentLayers(canvas:HTMLCanvasElement,photo:MockImage,layers:ReadonlyArray<RenderLayer>,maxEdge:number){
-  const ratio=Math.min(1,maxEdge/Math.max(photo.width,photo.height))
-  const width=Math.max(1,Math.round(photo.width*ratio))
-  const height=Math.max(1,Math.round(photo.height*ratio))
+/** A numeric edge caps the preview. Exports pass their final render dimensions. */
+export function renderGarmentLayers(canvas:HTMLCanvasElement,photo:MockImage,layers:ReadonlyArray<RenderLayer>,size:number|{width:number;height:number}){
+  const ratio=typeof size==='number'?Math.min(1,size/Math.max(photo.width,photo.height)):1
+  const width=typeof size==='number'?Math.max(1,Math.round(photo.width*ratio)):size.width
+  const height=typeof size==='number'?Math.max(1,Math.round(photo.height*ratio)):size.height
   canvas.width=width;canvas.height=height
   const ctx=canvas.getContext('2d',{willReadFrequently:true,colorSpace:'srgb'})
   if(!ctx)throw new Error('No se pudo abrir el lienzo de mockups.')
@@ -351,7 +349,7 @@ export function renderGarmentLayers(canvas:HTMLCanvasElement,photo:MockImage,lay
     const [tl,tr,br,bl]=quad
     const sampleWidth=Math.max(1,Math.ceil(2*Math.max(distance(tl,tr),distance(bl,br))))
     const sampleHeight=Math.max(1,Math.ceil(2*Math.max(distance(tl,bl),distance(tr,br))))
-    bitmap=reduceRaster(art.bitmap,sampleWidth,sampleHeight,true)
+    bitmap=reduceRaster(art.bitmap,sampleWidth,sampleHeight)
     warpedArtwork(layer,bitmap??art.bitmap,quad,placement.sleeveCurve)
     if(clipPolygons?.length&&foldStrength===0)applyLayerClip(layer,clipPolygons,width,height)
     if(placement.lighting>0||foldStrength>0){
